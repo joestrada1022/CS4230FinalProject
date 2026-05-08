@@ -7,13 +7,14 @@ st.set_page_config(page_title='Mutual Connections', layout='wide')
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 EDGES_PATH = BASE_DIR / 'twitch_gamers' / 'large_twitch_edges.csv'
+FEATURES_PATH = BASE_DIR / 'twitch_gamers' / 'large_twitch_features.csv'
 
 @st.cache_data
-def load_edges_data(path: Path):
-    if not path.exists():
+def load_edges_data(edges_path: Path, features_path: Path):
+    if not edges_path.exists() or not features_path.exists():
         return None
 
-    df = pd.read_csv(path)
+    df = pd.read_csv(edges_path)
 
     # calc degree for each node
     degrees1 = df['numeric_id_1'].value_counts()
@@ -28,8 +29,20 @@ def load_edges_data(path: Path):
         'median_deg': total.median(),
         'max_deg': total.max()
     }
+    
+    # Load features and combine
+    features_df = pd.read_csv(features_path)
+    total_df = total.reset_index()
+    total_df.columns = ['numeric_id', 'degree']
+    
+    # Merge datasets so graph nodes have metadata
+    merged_df = pd.merge(features_df, total_df, on='numeric_id', how='left')
+    merged_df['degree'] = merged_df['degree'].fillna(0)
+    
+    if 'language' in merged_df.columns:
+        merged_df['language'] = merged_df['language'].fillna('Missing')
 
-    return total, stats
+    return total, stats, merged_df
 
 
 st.title('Mutual Connections')
@@ -37,16 +50,16 @@ st.write("This page shows charts for the mutual connections between Twitch users
 st.write("Currently displaying average degree counts and other graph statistics.")
 
 
-if not EDGES_PATH.exists():
-    st.error(f'missing edges file: {EDGES_PATH.name}')
+if not EDGES_PATH.exists() or not FEATURES_PATH.exists():
+    st.error('missing data files')
     st.stop()
 
 with st.spinner("loading data..."):
-    result = load_edges_data(EDGES_PATH)
+    result = load_edges_data(EDGES_PATH, FEATURES_PATH)
     if result is None:
         st.error('failed to load data')
         st.stop()
-    degrees, stats = result
+    degrees, stats, merged_df = result
 
 col1, col2, col3, col4 = st.columns(4)
 
@@ -86,5 +99,21 @@ with col_left:
     top_users.columns = ['user id', 'connection count']
     st.dataframe(top_users, hide_index=True)
 with col_right:
-    st.subheader('comparison')
-    st.info('in the future we plan to have a way for users to compare with certain attributes on the attribute page')
+    st.subheader('node metadata comparison')
+    st.write('combining the network graph degrees with user metadata attributes to see how features affect connectivity.')
+    
+    compare_option = st.selectbox('select attribute to compare against average degree', ['affiliate', 'mature', 'dead_account', 'language'])
+    
+    if compare_option == 'language':
+        # Get top 15 languages
+        top_langs = merged_df['language'].value_counts().nlargest(15).index
+        filtered = merged_df[merged_df['language'].isin(top_langs)]
+        agg_df = filtered.groupby('language')['degree'].mean().reset_index().sort_values('degree', ascending=False)
+        st.bar_chart(agg_df.set_index('language'))
+        st.caption('average mutual connections for the top 15 most popular languages.')
+    else:
+        agg_df = merged_df.groupby(compare_option)['degree'].mean().reset_index()
+        # Ensure it's treated as string category for charting
+        agg_df[compare_option] = agg_df[compare_option].astype(str)
+        st.bar_chart(agg_df.set_index(compare_option))
+        st.caption(f'average mutual connections split by {compare_option} status (0 = False, 1 = True).')
